@@ -35,16 +35,28 @@ A fast, standalone Python image steganography solver for Capture The Flag (CTF) 
 
 ## Requirements
 
+### Core (Required -- Windows and Linux)
 - **Python 3.10 or higher**
 - **Pillow** (`pillow`)
 - **NumPy** (`numpy`)
-- *(Optional)* **zsteg** (Ruby gem, primarily for Linux/WSL)
+
+### Prerequisite External Tools (Recommended for Full `--all` Coverage)
+`stegtool.py` runs all built-in Python checks without external binaries, and automatically integrates with these tools when installed on `PATH`:
+
+| Tool | Purpose | Used By |
+| :--- | :--- | :--- |
+| `steghide` | JPEG/BMP passphrase extraction | `--all`, `--steghide` |
+| `stegseek` + `rockyou.txt` | Fast JPEG/BMP `steghide` wordlist cracking | `--all`, `--wordlist` |
+| `outguess` | JPEG DCT steganography extraction | `--all`, `--outguess` |
+| `zsteg` | Exhaustive PNG/BMP bit-plane & LSB scanning | `--zsteg` |
 
 ---
 
 ## Installation
 
-### Linux (Ubuntu / Debian / Kali / Arch)
+### 1. Python Dependencies
+
+#### Linux (Ubuntu / Debian / Kali / Arch)
 
 ```bash
 # Clone or navigate to the project directory
@@ -58,14 +70,7 @@ source .venv/bin/activate
 pip install pillow numpy
 ```
 
-Optional: install `zsteg` for additional PNG/BMP checks:
-
-```bash
-sudo apt install ruby-full   # Debian/Ubuntu/Kali
-gem install zsteg
-```
-
-### Windows (PowerShell)
+#### Windows (PowerShell)
 
 ```powershell
 # Navigate to the project directory
@@ -85,7 +90,7 @@ If PowerShell blocks script activation, run:
 Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 ```
 
-### Windows (Command Prompt / `cmd.exe`)
+#### Windows (Command Prompt / `cmd.exe`)
 
 ```cmd
 cd stegpwn
@@ -94,7 +99,68 @@ py -m venv .venv
 pip install pillow numpy
 ```
 
-> **Note for Windows users**: `zsteg` is a Ruby gem typically used on Linux or WSL. All built-in Python checks in `stegtool.py` work natively on Windows without `zsteg`.
+---
+
+### 2. Prerequisite External Tools (Linux / Kali / WSL)
+
+> **Note for Windows users**: All built-in Python checks in `stegtool.py` (metadata, strings, PNG/JPEG chunk/marker parsing, appended data, alpha/palette anomalies, vectorized LSB, bit planes, XOR, Base64/Hex decoding) work natively on Windows. To use Linux-native binaries (`steghide`, `stegseek`, `outguess`, `zsteg`), install them inside **WSL (Ubuntu/Kali)** or on a Linux/Kali machine.
+
+#### Install `steghide` and Decompress `rockyou.txt`
+
+```bash
+sudo apt update
+sudo apt install -y steghide
+
+# On Kali, decompress rockyou.txt if it is still gzipped (auto-detected by --all)
+if [ -f /usr/share/wordlists/rockyou.txt.gz ]; then
+    sudo gunzip /usr/share/wordlists/rockyou.txt.gz
+fi
+```
+
+#### Install `stegseek`
+
+```bash
+# Download the latest .deb release from https://github.com/RickdeJager/stegseek/releases
+wget https://github.com/RickdeJager/stegseek/releases/latest/download/stegseek_0.6-1.deb
+sudo apt install -y ./stegseek_0.6-1.deb
+```
+
+#### Build and Install `outguess` from Source
+
+`outguess` was removed from newer Kali/Debian apt repositories and must be built from source. On modern Kali/GCC (C23 default), pass `--with-generic-jconfig` and `CFLAGS="-std=gnu17 -O2"`:
+
+```bash
+# 1. Install build tools
+sudo apt update && sudo apt install -y git autoconf automake build-essential
+
+# 2. Clone and generate configure script
+git clone https://github.com/resurrecting-open-source-projects/outguess.git
+cd outguess
+./autogen.sh
+
+# 3. Configure, compile, and install to /usr/local/bin/outguess
+./configure --with-generic-jconfig CFLAGS="-std=gnu17 -O2"
+make
+sudo make install
+
+# 4. Verify installation
+which outguess
+```
+
+> **Note on `.jpeg` vs `.jpg`**: `outguess` natively rejects `.jpeg` filenames with `Unknown data type`. `stegtool.py` automatically stages a temporary `.jpg` copy when invoking `outguess`. If running `outguess` manually, copy the file to `.jpg` first.
+
+#### Install `zsteg` (PNG / BMP)
+
+```bash
+sudo apt install -y ruby-full
+sudo gem install zsteg
+```
+
+#### Optional Manual Forensics Toolkit (One-Line Install on Kali / Debian)
+
+```bash
+sudo apt install -y libimage-exiftool-perl binwalk foremost pngcheck
+```
 
 ---
 

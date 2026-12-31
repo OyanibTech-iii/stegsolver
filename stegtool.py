@@ -748,6 +748,11 @@ def run_outguess(img: Image.Image, path: str, regex: re.Pattern[str]) -> None:
 
     found_meaningful = False
     with tempfile.TemporaryDirectory() as td:
+        # outguess only recognizes the 3-letter .jpg extension (rejects .jpeg)
+        jpg_input = os.path.join(td, "input.jpg")
+        with open(path, 'rb') as src, open(jpg_input, 'wb') as dst:
+            dst.write(src.read())
+
         for key in keys:
             out_path = os.path.join(td, "outguess_out.bin")
             if os.path.exists(out_path):
@@ -755,12 +760,12 @@ def run_outguess(img: Image.Image, path: str, regex: re.Pattern[str]) -> None:
             cmd = ['outguess', '-r']
             if key is not None:
                 cmd.extend(['-k', key])
-            cmd.extend([path, out_path])
+            cmd.extend([jpg_input, out_path])
 
             try:
                 res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
             except FileNotFoundError:
-                print("  [ ] outguess not installed (sudo apt install outguess)")
+                print("  [ ] outguess not installed (build from https://github.com/resurrecting-open-source-projects/outguess)")
                 return
             except subprocess.TimeoutExpired:
                 print("  [!] outguess timeout")
