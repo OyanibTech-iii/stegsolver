@@ -17,6 +17,7 @@ import zlib
 
 from animations import typewriter
 from banner import show_banner
+from png_recovery import recover_png_dimensions
 
 try:
     from PIL import ExifTags, Image
@@ -469,7 +470,11 @@ def check_appended_data(
 # ============================================================
 # 6. PNG CHUNK PARSING (with CRC & unknown chunk detection)
 # ============================================================
-def parse_png_chunks(path: str, regex: re.Pattern[str]) -> None:
+def parse_png_chunks(
+    path: str,
+    regex: re.Pattern[str],
+    already_recovered: bool = False,
+) -> None:
     banner("PNG chunk parsing")
     with open(path, 'rb') as f:
         sig = f.read(8)
@@ -513,6 +518,19 @@ def parse_png_chunks(path: str, regex: re.Pattern[str]) -> None:
 
             if ctype_str == 'IHDR' and not crc_ok:
                 print("      Hint: Bad IHDR CRC often indicates tampered width/height (cropped PNG).")
+                if not already_recovered:
+                    print("      [*] Attempting automatic IHDR CRC32 dimension recovery...")
+                    rec = recover_png_dimensions(path)
+                    if rec is not None:
+                        print(
+                            f"      {style_success('[+] Recovered dimensions:')} "
+                            f"{rec.orig_width}x{rec.orig_height} -> "
+                            f"{rec.recovered_width}x{rec.recovered_height} "
+                            f"({rec.method}, {rec.elapsed_ms:.1f} ms)"
+                        )
+                        print(f"      [+] Repaired PNG written to: {rec.output_path}")
+                    else:
+                        print("      [ ] Could not recover valid (width, height) from IHDR CRC32")
 
             if interesting or not is_standard:
                 try:
@@ -955,17 +973,34 @@ def main() -> None:
     typewriter(f"[*] Analyzing: {args.image}", delay=0.015, animate=not args.no_anim)
     print(f"[*] Size: {os.path.getsize(args.image)} bytes")
 
+    recovered_png = None
     try:
         img = Image.open(args.image)
     except Exception as e:
-        print(f"[!] Cannot open image: {e}")
-        sys.exit(1)
+        print(f"[!] Cannot open image directly: {e}")
+        print("[*] Checking if PNG has tampered IHDR dimensions (CRC32 brute-force)...")
+        recovered_png = recover_png_dimensions(args.image)
+        if recovered_png is not None:
+            print(
+                f"  {style_success('[+] Recovered PNG dimensions:')} "
+                f"{recovered_png.orig_width}x{recovered_png.orig_height} -> "
+                f"{recovered_png.recovered_width}x{recovered_png.recovered_height} "
+                f"({recovered_png.method}, {recovered_png.elapsed_ms:.1f} ms)"
+            )
+            print(f"  [+] Repaired PNG written to: {recovered_png.output_path}")
+            try:
+                img = Image.open(recovered_png.output_path)
+            except Exception as e2:
+                print(f"[!] Cannot open repaired image: {e2}")
+                sys.exit(1)
+        else:
+            sys.exit(1)
 
     analyze(img, args.image, regex)
     check_metadata(img, args.image, regex)
     check_strings(args.image, regex)
     check_appended_data(img, args.image, regex, deep=args.all)
-    parse_png_chunks(args.image, regex)
+    parse_png_chunks(args.image, regex, already_recovered=recovered_png is not None)
     parse_jpeg_markers(args.image, regex)
     find_embedded_files(args.image, regex)
     check_alpha_anomalies(img, regex)
