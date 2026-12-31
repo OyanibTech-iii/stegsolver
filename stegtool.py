@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 CTF Image Steganography Solver
-Usage: python stegtool.py <image_file> [--all] [--prefix PREFIX] [--regex REGEX] [--steghide] [--wordlist FILE] [--zsteg] [--color | --no-color]
+Usage: python stegtool.py <image_file> [--all] [--prefix PREFIX] [--regex REGEX] [--steghide] [--outguess] [--wordlist FILE] [--zsteg] [--color | --no-color]
 """
 
 import argparse
@@ -635,11 +635,28 @@ def _inspect_extracted_payload(data: bytes, regex: re.Pattern[str], source: str)
     try_decode_candidates(data.decode('latin-1', 'ignore'), regex, source)
 
 
+DEFAULT_WORDLISTS = (
+    '/usr/share/wordlists/rockyou.txt',
+    '/usr/share/seclists/Passwords/Leaked-Databases/rockyou.txt',
+)
+
+
+def find_default_wordlist() -> str | None:
+    """Return the first installed default wordlist (e.g. Kali rockyou.txt), if present."""
+    for candidate in DEFAULT_WORDLISTS:
+        if os.path.isfile(candidate):
+            return candidate
+    if os.path.isfile('/usr/share/wordlists/rockyou.txt.gz'):
+        print("  [!] Found /usr/share/wordlists/rockyou.txt.gz (compressed). Run: sudo gunzip /usr/share/wordlists/rockyou.txt.gz")
+    return None
+
+
 def run_steghide(
     img: Image.Image,
     path: str,
     regex: re.Pattern[str],
     wordlist: str | None = None,
+    auto_wordlist: bool = False,
 ) -> None:
     fmt = (img.format or "").upper()
     if fmt not in ('JPEG', 'BMP', 'WAV', 'AU'):
@@ -682,11 +699,15 @@ def run_steghide(
         if steghide_found and not extracted_hit:
             print("  [ ] steghide: no payload with empty passphrase or filename stem")
 
-        # Run stegseek if a wordlist was provided or default Kali rockyou.txt is requested
+        # Run stegseek if a wordlist was provided or auto-detected on Linux/Kali
         wl = wordlist
         if wl and not os.path.exists(wl):
             print(f"  [!] Wordlist not found: {wl}")
             wl = None
+        elif not wl and auto_wordlist and not extracted_hit:
+            wl = find_default_wordlist()
+            if wl:
+                print(f"  [*] Auto-detected wordlist: {wl}")
 
         if wl and not extracted_hit:
             seek_out = os.path.join(td, "stegseek_out.bin")
@@ -712,6 +733,61 @@ def run_steghide(
                 print("  [!] stegseek timeout (120s)")
             except Exception as e:
                 print(f"  [ ] stegseek error: {e}")
+
+
+def run_outguess(img: Image.Image, path: str, regex: re.Pattern[str]) -> None:
+    """Attempt JPEG DCT extraction with outguess (default key and filename stem)."""
+    fmt = (img.format or "").upper()
+    if fmt != 'JPEG':
+        return
+
+    banner("outguess (JPEG DCT)")
+    stem = os.path.splitext(os.path.basename(path))[0]
+    keys: list[str | None] = [None, stem]
+    known_magics = (b'PK\x03\x04', b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff', b'%PDF-', b'\x1f\x8b\x08')
+
+    found_meaningful = False
+    with tempfile.TemporaryDirectory() as td:
+        for key in keys:
+            out_path = os.path.join(td, "outguess_out.bin")
+            if os.path.exists(out_path):
+                os.remove(out_path)
+            cmd = ['outguess', '-r']
+            if key is not None:
+                cmd.extend(['-k', key])
+            cmd.extend([path, out_path])
+
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            except FileNotFoundError:
+                print("  [ ] outguess not installed (sudo apt install outguess)")
+                return
+            except subprocess.TimeoutExpired:
+                print("  [!] outguess timeout")
+                return
+            except Exception as e:
+                print(f"  [ ] outguess error: {e}")
+                return
+
+            if res.returncode == 0 and os.path.exists(out_path):
+                data = open(out_path, 'rb').read()
+                if not data:
+                    continue
+                key_label = "<default>" if key is None else key
+                source = f"outguess(key={key_label})"
+                sample = data[:512]
+                printable_ratio = sum(32 <= b <= 126 or b in (9, 10, 13) for b in sample) / len(sample)
+                has_magic = any(data.startswith(m) for m in known_magics)
+                text = data.decode('latin-1', 'ignore')
+                has_flag = bool(regex.search(text))
+
+                if has_flag or has_magic or printable_ratio >= 0.75:
+                    _inspect_extracted_payload(data, regex, source)
+                    found_meaningful = True
+                    break
+
+    if not found_meaningful:
+        print("  [ ] outguess: no readable payload found with default key or filename stem")
 
 
 # ============================================================
@@ -838,10 +914,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--all", action="store_true",
-        help="Run deep checks (1-3 bit LSB, BGR/BGRA, col-major, all bit planes, XOR brute-force, steghide)",
+        help="Run deep checks (1-3 bit LSB, BGR/BGRA, col-major, all bit planes, XOR, steghide/stegseek, outguess)",
     )
-    parser.add_argument("--steghide", action="store_true", help="Try steghide (JPEG/BMP)")
-    parser.add_argument("--wordlist", help="Wordlist path for stegseek JPEG/BMP cracking (e.g. /usr/share/wordlists/rockyou.txt)")
+    parser.add_argument("--steghide", action="store_true", help="Try steghide/stegseek (JPEG/BMP)")
+    parser.add_argument("--outguess", action="store_true", help="Try outguess DCT extraction (JPEG)")
+    parser.add_argument("--wordlist", help="Wordlist path for stegseek cracking (auto-detects rockyou.txt under --all)")
     parser.add_argument("--zsteg", action="store_true", help="Run zsteg if installed (PNG/BMP)")
     color_group = parser.add_mutually_exclusive_group()
     color_group.add_argument("--color", action="store_true", help="Force ANSI color highlighting")
@@ -889,7 +966,10 @@ def main() -> None:
         lsb_xor_check(img, regex)
 
     if args.all or args.steghide or args.wordlist:
-        run_steghide(img, args.image, regex, wordlist=args.wordlist)
+        run_steghide(img, args.image, regex, wordlist=args.wordlist, auto_wordlist=args.all)
+
+    if args.all or args.outguess:
+        run_outguess(img, args.image, regex)
 
     if args.zsteg:
         run_zsteg(args.image, regex)
