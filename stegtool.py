@@ -73,16 +73,16 @@ def configure_color(force_color: bool = False, no_color: bool = False) -> None:
 
 
 def highlight_flag(flag: str) -> str:
-    """Highlight a captured flag using high-contrast ANSI styling when color is enabled."""
+    """Highlight a captured flag using high-contrast red ANSI styling when color is enabled."""
     if USE_COLOR:
-        return f"\033[1;30;102m {flag} \033[0m"
+        return f"\033[1;97;41m {flag} \033[0m"
     return flag
 
 
 def style_success(text: str) -> str:
-    """Style a success label in bold bright green when color is enabled."""
+    """Style a flag capture label in bold bright red when color is enabled."""
     if USE_COLOR:
-        return f"\033[1;92m{text}\033[0m"
+        return f"\033[1;91m{text}\033[0m"
     return text
 
 
@@ -92,6 +92,13 @@ def banner(msg: str) -> None:
 
 def compile_regex(pattern: str | re.Pattern[str]) -> re.Pattern[str]:
     return pattern if isinstance(pattern, re.Pattern) else re.compile(pattern)
+
+
+FLAG_FRAGMENT_REGEX = re.compile(
+    r"(?:flag|ctf|fragment|part\s*\d?)[^'\"]{0,40}['\"]([^'\"]{4,128})['\"]"
+    r"|\b[A-Za-z0-9_-]{3,}\}",
+    re.IGNORECASE,
+)
 
 
 def check_flag(data: bytes | str, regex: re.Pattern[str] | str, source: str = "unknown") -> bool:
@@ -108,6 +115,20 @@ def check_flag(data: bytes | str, regex: re.Pattern[str] | str, source: str = "u
         if flag not in FOUND_FLAGS:
             FOUND_FLAGS[flag] = source
             print(f"  {style_success('[+++] POSSIBLE FLAG')} ({source}): {highlight_flag(flag)}")
+            found_any = True
+    return found_any
+
+
+def check_flag_fragments(text: str, source: str) -> bool:
+    """Detect partial/split flag fragments in structured text (metadata, comments, strings)."""
+    if not any(w in text.lower() for w in ('flag', 'fragment', 'ctf', 'part')):
+        return False
+    found_any = False
+    for m in FLAG_FRAGMENT_REGEX.finditer(text):
+        frag = (m.group(1) or m.group(0)).strip()
+        if len(frag) >= 4 and frag not in FOUND_FLAGS:
+            FOUND_FLAGS[frag] = f"fragment:{source}"
+            print(f"  {style_success('[+++] POSSIBLE FLAG FRAGMENT')} ({source}): {highlight_flag(frag)}")
             found_any = True
     return found_any
 
@@ -152,7 +173,8 @@ def check_metadata(img: Image.Image, path: str, regex: re.Pattern[str]) -> None:
                 continue
             val_preview = v.decode('latin-1', 'ignore') if isinstance(v, (bytes, bytearray)) else str(v)
             print(f"  {fmt} info {k}: {val_preview[:200]}")
-            check_flag(val_preview, regex, f"{fmt}.info:{k}")
+            if not check_flag(val_preview, regex, f"{fmt}.info:{k}"):
+                check_flag_fragments(val_preview, f"{fmt}.info:{k}")
 
 
 # ============================================================
@@ -172,6 +194,7 @@ def check_strings(path: str, regex: re.Pattern[str]) -> None:
             matches += 1
         elif any(w in s_dec.lower() for w in ('flag', 'ctf', 'secret', 'key', 'pass')):
             print(f"  [~] Interesting: {s_dec[:120]}")
+            check_flag_fragments(s_dec, "strings")
             matches += 1
     if matches == 0:
         print("  [ ] No interesting strings found")
@@ -299,7 +322,12 @@ def run_zsteg(path: str, regex: re.Pattern[str]) -> None:
             timeout=60,
         )
         output = result.stdout
-        print(output[:3000])
+        non_empty = [
+            line for line in output.splitlines()
+            if line.strip() and not line.rstrip().endswith('..')
+        ]
+        filtered = "\n".join(non_empty)
+        print(filtered[:3000] if filtered else "  [ ] No non-empty zsteg results")
         check_flag(output, regex, "zsteg")
     except FileNotFoundError:
         print("  [ ] zsteg not installed (gem install zsteg)")

@@ -26,7 +26,7 @@ A fast, standalone Python image steganography solver for Capture The Flag (CTF) 
 - **Bit Plane Analysis (`--all`)**: Scans all 8 bit planes (`0..7`) in both MSB and LSB bit orders.
 - **Vectorized Single-Byte XOR Brute-Force (`--all`)**: Brute-forces keys `0x01..0xFF` on LSB streams and appended EOF payloads.
 - **Optional `zsteg` Integration**: Runs `zsteg -a` via `--zsteg` when installed.
-- **Cross-Platform Flag Highlighting**: Automatically highlights captured flags in high-contrast ANSI color on both Windows (via Virtual Terminal Processing) and Linux terminals.
+- **Cross-Platform Flag Highlighting**: Automatically highlights captured flags and flag fragments in high-contrast red ANSI color on both Windows (via Virtual Terminal Processing) and Linux terminals.
 
 ---
 
@@ -182,7 +182,7 @@ python stegtool.py challenge.png --all --no-color | Out-File report.txt
 
 | Marker | Meaning |
 | :--- | :--- |
-| `[+++]` | Possible flag captured. The flag value is highlighted in high-contrast green in interactive terminals and listed again in the final `Summary` with its exact source (for example, `LSB:BGR,b=2,col,little` or `PNG:stEg`). |
+| `[+++]` | Possible flag or flag fragment captured. The captured value is highlighted in high-contrast red (`bold white on red`) in interactive terminals and listed again in the final `Summary` with its exact source (for example, `LSB:BGR,b=2,col,little`, `PNG:stEg`, or `fragment:PNG.info:Comment`). |
 | `[+]` | Notable finding (appended EOF data, embedded file header, XOR candidate, or interesting PNG metadata chunk). |
 | `[!]` | Anomaly detected (bad PNG CRC32, non-standard PNG chunk, transparent pixels containing non-zero RGB data, or palette mode). |
 | `[~]` | Printable string containing a keyword of interest. |
@@ -192,29 +192,200 @@ ANSI highlighting is enabled automatically in interactive Windows (Windows Termi
 
 ---
 
-## Extracting Embedded or Appended Files
+## Manual Investigation Guide (When No Flag Is Captured Automatically)
 
-When `stegtool.py` reports an embedded file at a byte offset (for example, offset `12345`), you can extract it on either platform:
+Automated tools catch common steganography techniques, but many CTF challenges use visual steganography, passphrases, cropped image dimensions, multi-part flags, or chained encodings. Use the checklist and tool walkthroughs below when `stegtool.py` does not capture the full flag.
 
-**Linux (`dd`):**
+### Manual Steganography Checklist
+
+Work through these steps in order:
+
+- [ ] **1. Inspect all metadata and comments** -- Look for hints, passphrases, author names, GPS coordinates, or partial flag fragments (for example, a second half of a flag in a PNG `Comment` chunk).
+- [ ] **2. Verify image structure and dimensions** -- For PNGs, check for bad `IHDR` CRCs or cropped height/width hiding text below the visible bottom edge.
+- [ ] **3. Check trailing and embedded files** -- Look for data after `IEND` (PNG) or `EOI` (JPEG), or embedded ZIP/PNG/PDF archives inside the image.
+- [ ] **4. Perform visual bit-plane and color-map analysis** -- Hidden QR codes, text, or inverted pixels often only appear visually in specific bit planes (R0, G0, B0, Alpha, XOR, or random palette maps).
+- [ ] **5. Inspect transparent pixels (RGBA)** -- If the image has an alpha channel, set alpha to `255` everywhere to reveal RGB pixels masked by `alpha = 0`.
+- [ ] **6. Test passphrase-based steganography (JPEG/BMP/WAV)** -- Try `steghide` with an empty passphrase, clues from metadata/filenames, or a wordlist (`rockyou.txt`) via `stegseek`.
+- [ ] **7. Inspect LSB permutations (PNG/BMP)** -- Run `zsteg -a` and examine non-empty text or file signatures across bit planes and channel orders.
+- [ ] **8. Check multi-frame images (GIF/APNG)** -- Inspect individual frames, frame delays/durations (which can encode ASCII), and pixel differences between frames.
+- [ ] **9. Decode extracted strings or fragments** -- Test Base64, Base32, Hex, Binary, Morse, ROT13/Caesar, Vigenere, XOR, and zlib/gzip decompression.
+
+---
+
+### Tool-by-Tool Walkthrough
+
+#### 1. `exiftool` (Metadata, Comments, and Hidden Tags)
+
+**Install:**
+- Linux (Debian/Ubuntu/Kali): `sudo apt install libimage-exiftool-perl`
+- Windows: Download from `exiftool.org` or `winget install OliverBetz.ExifTool`
+
+**Commands:**
+```bash
+exiftool challenge.png
+exiftool -a -u -g1 challenge.png   # Show duplicate, unknown, and grouped tags
+```
+
+**What to look for:** `Comment`, `Description`, `UserComment`, `Artist`, `Copyright`, `Software`, `GPS Position`, or custom XMP fields. Hints for passphrases or split flag fragments frequently appear here.
+
+---
+
+#### 2. `strings` and `xxd` (Raw Text, Headers, and Trailing Bytes)
+
+**Install:** Pre-installed on Linux. On Windows, use Sysinternals `strings.exe` or Python.
+
+**Commands:**
+```bash
+# Search printable strings (Linux)
+strings -n 6 challenge.png | grep -iE 'flag|ctf|pass|key|part|frag'
+
+# Inspect the first and last 128 bytes in hex (Linux)
+xxd challenge.png | head -n 10
+xxd challenge.png | tail -n 10
+```
+
+**Cross-platform Python hex tail check (Windows / Linux):**
+```powershell
+python -c "d=open('challenge.png','rb').read(); print(d[-128:])"
+```
+
+---
+
+#### 3. `pngcheck` and Cropped PNG Height Recovery
+
+**Install:**
+- Linux (Debian/Ubuntu/Kali): `sudo apt install pngcheck`
+- Windows: Download `pngcheck` binary or inspect chunks with `stegtool.py`
+
+**Commands:**
+```bash
+pngcheck -vtp7f challenge.png
+```
+
+**What to look for:**
+- `CRC error in chunk IHDR`: Almost always means the PNG width or height in bytes `16..24` was intentionally reduced to hide the bottom of the image (a classic CTF trick).
+- Extra `IDAT` chunks or unknown custom chunks.
+- To test whether a PNG was cropped vertically, increase the 4-byte big-endian height at file offset `20..24` (or brute-force height against the stored `IHDR` CRC32 at offset `29..33`).
+
+---
+
+#### 4. `zsteg` (Exhaustive PNG/BMP Bit-Plane and LSB Analysis)
+
+**Install (Linux / Kali / WSL):**
+```bash
+sudo apt install ruby-full
+gem install zsteg
+```
+
+**Commands:**
+```bash
+# Run all standard checks
+zsteg -a challenge.png
+
+# Extract a specific channel/bit-plane payload (example: b1,rgb,lsb,xy)
+zsteg -E "b1,rgb,lsb,xy" challenge.png > extracted.bin
+file extracted.bin
+```
+
+**What to look for:** Readable ASCII strings, Base64, or embedded file types (`zlib`, `ZIP`, `PNG`, `ELF`, `PCAP`).
+
+---
+
+#### 5. `stegsolve` and `Aperisolve` (Visual Bit-Plane Inspection)
+
+Some hidden flags are drawn as images, text, or QR codes in a single bit plane and cannot be detected by text/regex scanners.
+
+**Install `stegsolve` (Linux / Windows with Java):**
+```bash
+wget http://www.caesum.com/handbook/Stegsolve.jar -O stegsolve.jar
+java -jar stegsolve.jar
+```
+
+**Walkthrough:**
+1. Open the image in `stegsolve` and click through every plane (`Alpha`, `Red 0..7`, `Green 0..7`, `Blue 0..7`, `Random colour map`, `Gray bits`, `XOR`).
+2. Use `Analyse -> Data Extract` to test custom bit-plane combinations and preview ASCII/hex output.
+3. Use `Analyse -> Image Combiner` if the challenge provides two similar images (try `XOR`, `SUB`, and `ADD`).
+4. Alternatively, upload the image to **Aperisolve** (web-based wrapper running `stegsolve`, `zsteg`, `steghide`, `exiftool`, `binwalk`, and `strings` with visual plane previews).
+
+---
+
+#### 6. `binwalk` and `foremost` (Carving Embedded Files)
+
+**Install (Linux / Kali):**
+```bash
+sudo apt install binwalk foremost
+```
+
+**Commands:**
+```bash
+# Inspect embedded files and compressed streams
+binwalk challenge.png
+
+# Automatically extract embedded files
+binwalk -e challenge.png
+
+# Alternative carver
+foremost -i challenge.png -o carved_out/
+```
+
+**Manual extraction from a known offset reported by `stegtool.py`:**
+
+Linux (`dd`):
 ```bash
 dd if=challenge.png bs=1 skip=12345 of=extracted.zip
 ```
 
-**Windows and Linux (Python one-liner):**
+Windows and Linux (Python one-liner):
 ```powershell
 python -c "data=open('challenge.png','rb').read(); open('extracted.zip','wb').write(data[12345:])"
 ```
 
 ---
 
-## Recommended Manual Follow-Up
+#### 7. `steghide` and `stegseek` (JPEG / BMP / WAV Passphrase Stego)
 
-If no flag is captured automatically, try these complementary CTF tools:
+**Install (Linux / Kali):**
+```bash
+sudo apt install steghide
+# stegseek releases are available from https://github.com/RickdeJager/stegseek/releases
+```
 
-- **Visual bit-plane / color-map inspection**: `stegsolve` or `Aperisolve`
-- **JPEG passphrased steganography**: `steghide extract -sf challenge.jpg`
-- **Deep metadata inspection**: `exiftool challenge.png`
-- **Automated file carving**: `binwalk -e challenge.png`
-- **PNG structure / CRC repair**: `pngcheck -v challenge.png`
+**Commands:**
+```bash
+# Check embedded info (try empty passphrase first by pressing Enter)
+steghide info challenge.jpg
+
+# Extract with empty or known passphrase
+steghide extract -sf challenge.jpg -p ""
+steghide extract -sf challenge.jpg -p "passphrase_from_hint"
+
+# Crack steghide passphrase rapidly using rockyou.txt
+stegseek --crack challenge.jpg /usr/share/wordlists/rockyou.txt
+```
+
+---
+
+#### 8. Revealing Hidden RGB Under Transparent Pixels (Python)
+
+If `stegtool.py` warns that `alpha = 0` pixels contain non-zero RGB data, make every pixel opaque and inspect the resulting image:
+
+```powershell
+python -c "from PIL import Image; import numpy as np; a=np.array(Image.open('challenge.png').convert('RGBA')); a[:,:,3]=255; Image.fromarray(a).save('revealed.png')"
+```
+
+---
+
+#### 9. Decoding Extracted Strings and Fragments
+
+When you recover an encoded string or split flag fragments:
+- Use **CyberChef** (`Magic` recipe, `From Base64`, `From Hex`, `XOR Brute Force`, `ROT13`, `Zlib Inflate`).
+- Or decode quickly in Python:
+
+```powershell
+# Base64 decode
+python -c "import base64; print(base64.b64decode('ZmxhZ3tleGFtcGxlfQ=='))"
+
+# Hex decode
+python -c "print(bytes.fromhex('666c61677b6578616d706c657d'))"
+```
 # stegsolver
