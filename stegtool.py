@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 CTF Image Steganography Solver
-Usage: python stegtool.py <image_file> [--all] [--prefix PREFIX] [--regex REGEX] [--steghide] [--outguess] [--wordlist FILE] [--zsteg] [--color | --no-color]
+Usage: python stegtool.py <image_file> [--all] [--prefix PREFIX] [--regex REGEX] [--steghide] [--outguess] [--wordlist FILE] [--zsteg] [--color | --no-color] [--no-anim]
 """
 
 import argparse
@@ -14,6 +14,9 @@ import subprocess
 import sys
 import tempfile
 import zlib
+
+from animations import typewriter
+from banner import show_banner
 
 try:
     from PIL import ExifTags, Image
@@ -928,9 +931,11 @@ def main() -> None:
     color_group = parser.add_mutually_exclusive_group()
     color_group.add_argument("--color", action="store_true", help="Force ANSI color highlighting")
     color_group.add_argument("--no-color", action="store_true", help="Disable ANSI color highlighting")
+    parser.add_argument("--no-anim", action="store_true", help="Disable startup banner and text animations")
     args = parser.parse_args()
 
     configure_color(force_color=args.color, no_color=args.no_color)
+    show_banner(use_color=USE_COLOR, animate=not args.no_anim)
 
     if not os.path.exists(args.image):
         print(f"[!] File not found: {args.image}")
@@ -947,7 +952,7 @@ def main() -> None:
         sys.exit(1)
 
     FOUND_FLAGS.clear()
-    print(f"[*] Analyzing: {args.image}")
+    typewriter(f"[*] Analyzing: {args.image}", delay=0.015, animate=not args.no_anim)
     print(f"[*] Size: {os.path.getsize(args.image)} bytes")
 
     try:
