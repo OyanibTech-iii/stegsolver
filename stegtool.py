@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 CTF Image Steganography Solver
-Usage: python stegtool.py <image_file> [--all] [--prefix PREFIX] [--regex REGEX] [--steghide] [--outguess] [--wordlist FILE] [--zsteg] [--color | --no-color] [--no-anim]
+Usage: python stegtool.py <image_file> [--all] [--carve] [--prefix PREFIX] [--regex REGEX] [--steghide] [--outguess] [--wordlist FILE] [--zsteg] [--color | --no-color] [--no-anim]
 """
 
 import argparse
@@ -17,6 +17,7 @@ import zlib
 
 from animations import typewriter
 from banner import show_banner
+from carver import carve_and_scan
 from png_recovery import recover_png_dimensions
 
 try:
@@ -946,6 +947,10 @@ def main() -> None:
     parser.add_argument("--outguess", action="store_true", help="Try outguess DCT extraction (JPEG)")
     parser.add_argument("--wordlist", help="Wordlist path for stegseek cracking (auto-detects rockyou.txt under --all)")
     parser.add_argument("--zsteg", action="store_true", help="Run zsteg if installed (PNG/BMP)")
+    parser.add_argument(
+        "--carve", action="store_true",
+        help="Auto-carve embedded/appended ZIP/GZIP/PNG/PDF/JPEG into temp dir and recursively scan for flags",
+    )
     color_group = parser.add_mutually_exclusive_group()
     color_group.add_argument("--color", action="store_true", help="Force ANSI color highlighting")
     color_group.add_argument("--no-color", action="store_true", help="Disable ANSI color highlighting")
@@ -999,10 +1004,21 @@ def main() -> None:
     analyze(img, args.image, regex)
     check_metadata(img, args.image, regex)
     check_strings(args.image, regex)
-    check_appended_data(img, args.image, regex, deep=args.all)
+    appended_data = check_appended_data(img, args.image, regex, deep=args.all)
     parse_png_chunks(args.image, regex, already_recovered=recovered_png is not None)
     parse_jpeg_markers(args.image, regex)
     find_embedded_files(args.image, regex)
+    if args.carve:
+        banner("Auto-carving & recursive scanning")
+        carve_and_scan(
+            path=args.image,
+            img=img,
+            regex=regex,
+            check_flag=check_flag,
+            check_fragments=check_flag_fragments,
+            try_decode=try_decode_candidates,
+            appended_data=appended_data,
+        )
     check_alpha_anomalies(img, regex)
     lsb_extract(img, regex, deep=args.all)
 

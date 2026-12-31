@@ -14,7 +14,8 @@ A fast, standalone Python image steganography solver for Capture The Flag (CTF) 
 - **Metadata and EXIF Inspection**: Extracts EXIF tags (resolved to human-readable names), nested EXIF/GPS IFDs, and format-specific info blocks (PNG text chunks, JPEG comments, GIF comments, ICC profiles).
 - **Printable String Extraction**: Scans raw file bytes for flag patterns and common CTF keywords (`flag`, `ctf`, `secret`, `key`, `pass`).
 - **Format-Aware Appended Data Detection**: Checks for trailing payloads after PNG `IEND`, JPEG final `EOI` (`\xff\xd9`, avoiding EXIF thumbnail false positives), and BMP `bfSize`, identifying appended ZIP, PNG, JPEG, RAR, 7z, and GZIP streams.
-- **PNG Chunk Forensics**: Lists all chunks, validates CRC32 checksums (flagging bad `IHDR` CRCs from tampered dimensions), highlights non-standard/custom chunks, and decodes `tEXt`, `zTXt`, `iTXt` (including compressed payloads), and `eXIf`.
+- **PNG Chunk Forensics & Auto IHDR Dimension Recovery (`png_recovery.py`)**: Lists all chunks, validates CRC32 checksums, highlights non-standard/custom chunks, decodes `tEXt`, `zTXt`, `iTXt`, and `eXIf`, and **automatically brute-forces tampered `(width, height)`** against the stored `IHDR` CRC32 (IDAT-guided `O(W)` solver + 1D/2D fallbacks), writing a repaired `fixed.png` and continuing analysis on it.
+- **Auto-Carving & Recursive Scanning (`--carve`, `carver.py`)**: Automatically extracts embedded or appended `ZIP`, `GZIP` (including `.tar.gz`), `PNG`, `PDF` (with FlateDecode stream decompression), and `JPEG` payloads into a temporary directory, unlocks encrypted ZIPs using empty + harvested metadata/filename hints, and recursively scans all extracted files for flags (up to depth 3 with zip-bomb safety limits).
 - **Embedded File Signature Carving Hints**: Locates embedded ZIP, PNG, JPEG, GIF, PDF, GZIP, RAR, and 7z headers with byte offsets.
 - **Alpha Channel Anomaly Detection**: Detects non-zero RGB values hidden behind fully transparent (`alpha = 0`) pixels.
 - **Palette Mode (`P`) Analysis**: Inspects raw palette bytes, palette LSBs, and palette-index LSBs.
@@ -29,7 +30,19 @@ A fast, standalone Python image steganography solver for Capture The Flag (CTF) 
 - **Automatic `steghide`, `stegseek`, and `outguess` Support (JPEG/BMP)**: Tests empty passphrases and filename stems via `steghide` and `outguess`, and supports wordlist cracking via `stegseek` (automatically detecting Kali's `/usr/share/wordlists/rockyou.txt` under `--all`, or using `--wordlist`).
 - **Auto-Decoding (Base64 / Hex)**: Automatically decodes Base64 and Hex strings discovered in metadata, JPEG/PNG comments, strings, and extracted `steghide` payloads.
 - **Optional `zsteg` Integration**: Runs `zsteg -a` via `--zsteg` when installed (PNG/BMP), filtering empty lines.
-- **Cross-Platform Flag Highlighting**: Automatically highlights captured flags and flag fragments in high-contrast red ANSI color on both Windows (via Virtual Terminal Processing) and Linux terminals.
+- **Cross-Platform Flag Highlighting & Modular Banner (`banner.py`, `animations.py`)**: Displays an animated `STEGPWN` ASCII art banner on startup (disable with `--no-anim`, auto-skipped when piped) and highlights captured flags and flag fragments in high-contrast red ANSI color on both Windows (via Virtual Terminal Processing) and Linux terminals.
+
+---
+
+## Project Structure
+
+| File | Purpose |
+| :--- | :--- |
+| `stegtool.py` | Main CLI entry point and core steganography analysis pipeline. |
+| `animations.py` | Modular terminal sleep / appearing-text (`typewriter`, `reveal_lines`) animations. |
+| `banner.py` | Modular `STEGPWN` ASCII art banner renderer. |
+| `png_recovery.py` | Automatic PNG `IHDR` CRC32 `(width, height)` recovery (`fixed.png` writer). |
+| `carver.py` | Auto-carving & recursive scanner (`--carve`) for ZIP, GZIP/TAR.GZ, PNG, PDF, and JPEG payloads. |
 
 ---
 
@@ -167,7 +180,7 @@ sudo apt install -y libimage-exiftool-perl binwalk foremost pngcheck
 ## Usage
 
 ```text
-python stegtool.py <image_file> [--all] [--prefix PREFIX] [--regex REGEX] [--steghide] [--outguess] [--wordlist FILE] [--zsteg] [--color | --no-color]
+python stegtool.py <image_file> [--all] [--carve] [--prefix PREFIX] [--regex REGEX] [--steghide] [--outguess] [--wordlist FILE] [--zsteg] [--color | --no-color] [--no-anim]
 ```
 
 ### CLI Options
@@ -176,6 +189,7 @@ python stegtool.py <image_file> [--all] [--prefix PREFIX] [--regex REGEX] [--ste
 | :--- | :--- |
 | `image` | Path to the target image file (PNG, JPEG, BMP, GIF, WebP, etc.). |
 | `--all` | Run deep checks: 1-3 bit LSB, `BGR`/`BGRA`, column-major scans, all 8 bit planes, XOR brute-force, `steghide`/`stegseek` (auto-detecting `rockyou.txt`), and `outguess` (on JPEG). |
+| `--carve` | Auto-carve embedded/appended `ZIP`, `GZIP`, `PNG`, `PDF`, and `JPEG` payloads into a temporary directory, unpack archives (trying empty password + harvested hints), and recursively scan extracted files for flags. |
 | `--prefix PREFIX` | Shortcut for competition flag prefixes (for example, `--prefix HTB` matches `HTB{...}`). |
 | `--regex`, `--flag-regex REGEX` | Custom regular expression for matching flags. Shorthand like `HTB{}` is automatically expanded to `HTB{...}`. |
 | `--steghide` | Run `steghide` extraction checks on JPEG/BMP files. |
@@ -184,6 +198,7 @@ python stegtool.py <image_file> [--all] [--prefix PREFIX] [--regex REGEX] [--ste
 | `--zsteg` | Run `zsteg -a` if `zsteg` is installed on `PATH` (PNG/BMP). |
 | `--color` | Force ANSI color highlighting even when stdout is redirected. |
 | `--no-color` | Disable ANSI color highlighting (also respected when `NO_COLOR` env var is set). |
+| `--no-anim` | Disable startup ASCII banner and appearing-text sleep animations. |
 
 ---
 
@@ -244,16 +259,38 @@ python3 stegtool.py challenge.jpeg --all --prefix HTB --wordlist /usr/share/word
 python3 stegtool.py challenge.png --all --zsteg
 ```
 
-### Saving Output Without ANSI Codes
+### Auto-Carving & Recursive Scanning (`--carve`)
+
+Automatically extract embedded or appended `ZIP`, `GZIP`, `PNG`, `PDF`, and `JPEG` payloads into a temporary directory, try empty + harvested passwords on encrypted ZIPs, decompress PDF FlateDecode streams, and recursively scan everything for flags:
 
 **Linux:**
 ```bash
-python3 stegtool.py challenge.png --all --no-color > report.txt
+python3 stegtool.py challenge.png --carve
 ```
 
 **Windows (PowerShell):**
 ```powershell
-python stegtool.py challenge.png --all --no-color | Out-File report.txt
+python stegtool.py challenge.png --carve
+```
+
+### Cropped PNG Auto-Recovery (Automatic)
+
+When a PNG has tampered width/height (bad `IHDR` CRC32), `stegtool.py` automatically brute-forces the true `(width, height)`, writes `fixed.png` next to the input file, and runs all checks on the repaired image:
+
+```bash
+python3 stegtool.py cropped_challenge.png
+```
+
+### Saving Output Without ANSI Codes or Animations
+
+**Linux:**
+```bash
+python3 stegtool.py challenge.png --all --no-color --no-anim > report.txt
+```
+
+**Windows (PowerShell):**
+```powershell
+python stegtool.py challenge.png --all --no-color --no-anim | Out-File report.txt
 ```
 
 ---
