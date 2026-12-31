@@ -25,7 +25,10 @@ A fast, standalone Python image steganography solver for Capture The Flag (CTF) 
   - Bit orders: `big` (MSB-first) and `little` (LSB-first)
 - **Bit Plane Analysis (`--all`)**: Scans all 8 bit planes (`0..7`) in both MSB and LSB bit orders.
 - **Vectorized Single-Byte XOR Brute-Force (`--all`)**: Brute-forces keys `0x01..0xFF` on LSB streams and appended EOF payloads.
-- **Optional `zsteg` Integration**: Runs `zsteg -a` via `--zsteg` when installed.
+- **JPEG Marker and Segment Forensics**: Walks raw JPEG segments (`APP0..APP15`, `COM`, `DQT`, `DHT`, `SOF*`, `SOS`, `EOI`), extracts and scans `COM` and `APP1..APP15` payloads, and flags trailing bytes after `EOI`.
+- **Automatic `steghide` and `stegseek` Support (JPEG/BMP)**: Tests empty passphrases and filename stems via `steghide`, and supports wordlist cracking via `--wordlist` using `stegseek`.
+- **Auto-Decoding (Base64 / Hex)**: Automatically decodes Base64 and Hex strings discovered in metadata, JPEG/PNG comments, strings, and extracted `steghide` payloads.
+- **Optional `zsteg` Integration**: Runs `zsteg -a` via `--zsteg` when installed (PNG/BMP), filtering empty lines.
 - **Cross-Platform Flag Highlighting**: Automatically highlights captured flags and flag fragments in high-contrast red ANSI color on both Windows (via Virtual Terminal Processing) and Linux terminals.
 
 ---
@@ -98,7 +101,7 @@ pip install pillow numpy
 ## Usage
 
 ```text
-python stegtool.py <image_file> [--all] [--regex REGEX] [--zsteg] [--color | --no-color]
+python stegtool.py <image_file> [--all] [--prefix PREFIX] [--regex REGEX] [--steghide] [--wordlist FILE] [--zsteg] [--color | --no-color]
 ```
 
 ### CLI Options
@@ -106,9 +109,12 @@ python stegtool.py <image_file> [--all] [--regex REGEX] [--zsteg] [--color | --n
 | Option | Description |
 | :--- | :--- |
 | `image` | Path to the target image file (PNG, JPEG, BMP, GIF, WebP, etc.). |
-| `--all` | Run deep checks: 1-3 bit LSB, `BGR`/`BGRA`, column-major scans, all 8 bit planes, and XOR brute-force on LSB and appended data. |
-| `--regex`, `--flag-regex REGEX` | Custom regular expression for matching flags. |
-| `--zsteg` | Run `zsteg -a` if `zsteg` is installed on `PATH`. |
+| `--all` | Run deep checks: 1-3 bit LSB, `BGR`/`BGRA`, column-major scans, all 8 bit planes, XOR brute-force, and `steghide` (on JPEG/BMP). |
+| `--prefix PREFIX` | Shortcut for competition flag prefixes (for example, `--prefix HTB` matches `HTB{...}`). |
+| `--regex`, `--flag-regex REGEX` | Custom regular expression for matching flags. Shorthand like `HTB{}` is automatically expanded to `HTB{...}`. |
+| `--steghide` | Run `steghide` extraction checks on JPEG/BMP files. |
+| `--wordlist FILE` | Crack JPEG/BMP `steghide` passphrases using `stegseek` and the given wordlist (for example, `/usr/share/wordlists/rockyou.txt`). |
+| `--zsteg` | Run `zsteg -a` if `zsteg` is installed on `PATH` (PNG/BMP). |
 | `--color` | Force ANSI color highlighting even when stdout is redirected. |
 | `--no-color` | Disable ANSI color highlighting (also respected when `NO_COLOR` env var is set). |
 
@@ -144,18 +150,25 @@ python3 stegtool.py challenge.png --all
 python stegtool.py challenge.png --all
 ```
 
-### Custom Flag Format (`--regex`)
+### Custom Flag Format (`--prefix` or `--regex`)
 
-Match a competition-specific flag prefix such as `picoCTF{...}` or `HTB{...}`:
+Match a competition-specific flag prefix such as `HTB{...}` or `picoCTF{...}`:
 
 **Linux:**
 ```bash
-python3 stegtool.py challenge.png --all --regex 'picoCTF\{[^}]+\}'
+python3 stegtool.py challenge.jpeg --all --prefix HTB
+python3 stegtool.py challenge.jpeg --all --regex 'HTB{}'
 ```
 
 **Windows (PowerShell):**
 ```powershell
-python stegtool.py challenge.png --all --regex 'picoCTF\{[^}]+\}'
+python stegtool.py challenge.jpeg --all --prefix HTB
+```
+
+### JPEG Cracking with `steghide` / `stegseek` (Linux / Kali)
+
+```bash
+python3 stegtool.py challenge.jpeg --all --prefix HTB --wordlist /usr/share/wordlists/rockyou.txt
 ```
 
 ### Including `zsteg` (Linux / WSL)

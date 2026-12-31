@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """
 CTF Image Steganography Solver
-Usage: python stegtool.py <image_file> [--all] [--regex REGEX] [--zsteg] [--color | --no-color]
+Usage: python stegtool.py <image_file> [--all] [--prefix PREFIX] [--regex REGEX] [--steghide] [--wordlist FILE] [--zsteg] [--color | --no-color]
 """
 
 import argparse
+import base64
 import ctypes
 import os
 import re
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 
 try:
@@ -94,11 +96,67 @@ def compile_regex(pattern: str | re.Pattern[str]) -> re.Pattern[str]:
     return pattern if isinstance(pattern, re.Pattern) else re.compile(pattern)
 
 
+def expand_flag_regex(pattern: str, prefix: str | None = None) -> tuple[str, str | None]:
+    """
+    Build a flag regex from --prefix or auto-expand shorthand like 'HTB{}'
+    into 'HTB\\{[\\x20-\\x7a\\x7c\\x7e]{1,128}\\}'.
+    Returns (final_pattern, optional_notice).
+    """
+    if prefix:
+        clean = prefix.rstrip('{}')
+        expanded = rf'{re.escape(clean)}\{{[\x20-\x7a\x7c\x7e]{{1,128}}\}}'
+        return expanded, f"Using flag prefix '{clean}' -> {expanded}"
+
+    shorthand = re.fullmatch(r'([A-Za-z][A-Za-z0-9_-]{0,32})\{\}', pattern.strip())
+    if shorthand:
+        clean = shorthand.group(1)
+        expanded = rf'{re.escape(clean)}\{{[\x20-\x7a\x7c\x7e]{{1,128}}\}}'
+        return expanded, f"Expanded shorthand --regex '{pattern}' -> {expanded}"
+
+    return pattern, None
+
+
 FLAG_FRAGMENT_REGEX = re.compile(
     r"(?:flag|ctf|fragment|part\s*\d?)[^'\"]{0,40}['\"]([^'\"]{4,128})['\"]"
     r"|\b[A-Za-z0-9_-]{3,}\}",
     re.IGNORECASE,
 )
+
+BASE64_CANDIDATE_REGEX = re.compile(r'(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{12,}={0,2}(?![A-Za-z0-9+/=])')
+HEX_CANDIDATE_REGEX = re.compile(r'(?<![0-9a-fA-F])(?:[0-9a-fA-F]{2}){8,}(?![0-9a-fA-F])')
+
+
+def try_decode_candidates(text: str, regex: re.Pattern[str], source: str) -> None:
+    """Attempt Base64 and Hex decoding on candidate tokens inside text."""
+    seen: set[str] = set()
+    for m in BASE64_CANDIDATE_REGEX.finditer(text):
+        tok = m.group(0)
+        if tok in seen or len(tok) > 4096:
+            continue
+        seen.add(tok)
+        padded = tok + '=' * ((-len(tok)) % 4)
+        try:
+            decoded = base64.b64decode(padded, validate=True)
+        except Exception:
+            continue
+        if decoded and sum(32 <= b <= 126 for b in decoded) / len(decoded) >= 0.8:
+            dec_str = decoded.decode('ascii', 'ignore')
+            check_flag(dec_str, regex, f"b64:{source}")
+            check_flag_fragments(dec_str, f"b64:{source}")
+
+    for m in HEX_CANDIDATE_REGEX.finditer(text):
+        tok = m.group(0)
+        if tok in seen or len(tok) > 4096:
+            continue
+        seen.add(tok)
+        try:
+            decoded = bytes.fromhex(tok)
+        except Exception:
+            continue
+        if decoded and sum(32 <= b <= 126 for b in decoded) / len(decoded) >= 0.8:
+            dec_str = decoded.decode('ascii', 'ignore')
+            check_flag(dec_str, regex, f"hex:{source}")
+            check_flag_fragments(dec_str, f"hex:{source}")
 
 
 def check_flag(data: bytes | str, regex: re.Pattern[str] | str, source: str = "unknown") -> bool:
@@ -175,6 +233,7 @@ def check_metadata(img: Image.Image, path: str, regex: re.Pattern[str]) -> None:
             print(f"  {fmt} info {k}: {val_preview[:200]}")
             if not check_flag(val_preview, regex, f"{fmt}.info:{k}"):
                 check_flag_fragments(val_preview, f"{fmt}.info:{k}")
+            try_decode_candidates(val_preview, regex, f"{fmt}.info:{k}")
 
 
 # ============================================================
@@ -195,7 +254,10 @@ def check_strings(path: str, regex: re.Pattern[str]) -> None:
         elif any(w in s_dec.lower() for w in ('flag', 'ctf', 'secret', 'key', 'pass')):
             print(f"  [~] Interesting: {s_dec[:120]}")
             check_flag_fragments(s_dec, "strings")
+            try_decode_candidates(s_dec, regex, "strings")
             matches += 1
+        elif len(s_dec) >= 16:
+            try_decode_candidates(s_dec, regex, "strings")
     if matches == 0:
         print("  [ ] No interesting strings found")
 
@@ -229,7 +291,7 @@ def _scan_lsb_stream(
 ) -> None:
     check_flag(data, regex, f"LSB:{label}")
     pattern = rb'[\x20-\x7e]{' + str(min_str_len).encode() + rb',}'
-    found = re.findall(pattern, data)
+    found = [s for s in re.findall(pattern, data) if len(set(s)) > 3]
     if found:
         for s in found[:max_snippets]:
             print(f"  [{label}] readable: {s[:100]}")
@@ -238,6 +300,9 @@ def _scan_lsb_stream(
 def lsb_extract(img: Image.Image, regex: re.Pattern[str], deep: bool = False) -> None:
     mode_desc = "deep: 1-3 bits, RGB/BGR/RGBA, row/col, MSB/LSB" if deep else "fast: 1 bit, RGB/RGBA, row, MSB/LSB"
     banner(f"LSB extraction ({mode_desc})")
+    if (img.format or "").upper() == 'JPEG':
+        print("  [!] Note: JPEG uses lossy compression; spatial pixel LSB rarely holds data.")
+        print("      Focus on JPEG markers, EXIF/COM, appended data, steghide, or stegseek.")
 
     rgb = np.array(img.convert('RGB'), dtype=np.uint8)
     has_alpha = img.mode in ('RGBA', 'LA', 'PA')
@@ -484,6 +549,172 @@ def parse_png_chunks(path: str, regex: re.Pattern[str]) -> None:
 
 
 # ============================================================
+# 6B. JPEG MARKER / SEGMENT PARSING & STEGHIDE / STEGSEEK
+# ============================================================
+JPEG_MARKER_NAMES = {
+    0xD8: 'SOI', 0xD9: 'EOI', 0xDA: 'SOS', 0xDB: 'DQT', 0xC4: 'DHT',
+    0xC0: 'SOF0', 0xC1: 'SOF1', 0xC2: 'SOF2', 0xDD: 'DRI', 0xFE: 'COM',
+}
+
+
+def parse_jpeg_markers(path: str, regex: re.Pattern[str]) -> None:
+    with open(path, 'rb') as f:
+        data = f.read()
+    if not data.startswith(b'\xff\xd8'):
+        return
+
+    banner("JPEG marker / segment parsing")
+    pos = 2
+    n = len(data)
+    while pos < n - 1:
+        if data[pos] != 0xFF:
+            pos += 1
+            continue
+        while pos < n and data[pos] == 0xFF:
+            pos += 1
+        if pos >= n:
+            break
+        marker = data[pos]
+        pos += 1
+
+        if marker == 0x00 or (0xD0 <= marker <= 0xD7) or marker == 0x01:
+            continue
+        if marker == 0xD9:
+            print(f"      EOI at offset {pos - 2} (0x{pos - 2:x})")
+            if pos < n:
+                trailing = data[pos:]
+                if trailing.strip(b'\x00'):
+                    print(f"  [!] {len(trailing)} trailing bytes after EOI")
+                    check_flag(trailing, regex, "JPEG:post_EOI")
+            break
+
+        if pos + 2 > n:
+            break
+        seg_len = struct.unpack('>H', data[pos:pos + 2])[0]
+        if seg_len < 2 or pos + seg_len > n:
+            print(f"  [!] Malformed marker 0xFF{marker:02X} (length {seg_len})")
+            break
+        payload = data[pos + 2:pos + seg_len]
+        pos += seg_len
+
+        if 0xE0 <= marker <= 0xEF:
+            name = f"APP{marker - 0xE0}"
+        else:
+            name = JPEG_MARKER_NAMES.get(marker, f"0xFF{marker:02X}")
+
+        interesting = marker == 0xFE or (0xE1 <= marker <= 0xEF)
+        tag = "[+]" if interesting else "   "
+        print(f"  {tag} {name}: {len(payload)} bytes")
+
+        if interesting and payload:
+            text = payload.decode('latin-1', 'ignore')
+            printable = re.findall(rb'[\x20-\x7e]{4,}', payload)
+            if printable:
+                preview = b' | '.join(printable[:5]).decode('ascii', 'ignore')
+                print(f"      -> {preview[:200]}")
+            if not check_flag(text, regex, f"JPEG:{name}"):
+                check_flag_fragments(text, f"JPEG:{name}")
+            try_decode_candidates(text, regex, f"JPEG:{name}")
+
+        if marker == 0xDA:
+            # Skip entropy-coded scan data until next standalone marker (EOI)
+            eoi = data.rfind(b'\xff\xd9')
+            if eoi != -1 and eoi >= pos:
+                pos = eoi
+            else:
+                break
+
+
+def _inspect_extracted_payload(data: bytes, regex: re.Pattern[str], source: str) -> None:
+    print(f"  [+] Extracted {len(data)} bytes via {source}")
+    preview = data[:300].decode('latin-1', 'ignore').replace('\r', '')
+    if preview.strip():
+        print(f"      Preview: {preview[:200]}")
+    if not check_flag(data, regex, source):
+        check_flag_fragments(preview, source)
+    try_decode_candidates(data.decode('latin-1', 'ignore'), regex, source)
+
+
+def run_steghide(
+    img: Image.Image,
+    path: str,
+    regex: re.Pattern[str],
+    wordlist: str | None = None,
+) -> None:
+    fmt = (img.format or "").upper()
+    if fmt not in ('JPEG', 'BMP', 'WAV', 'AU'):
+        return
+
+    banner("steghide / stegseek (JPEG/BMP)")
+    stem = os.path.splitext(os.path.basename(path))[0]
+    passphrases = ["", stem]
+
+    steghide_found = True
+    extracted_hit = False
+    with tempfile.TemporaryDirectory() as td:
+        out_path = os.path.join(td, "steghide_out.bin")
+        for pw in passphrases:
+            try:
+                res = subprocess.run(
+                    ['steghide', 'extract', '-sf', path, '-p', pw, '-xf', out_path, '-f'],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+            except FileNotFoundError:
+                steghide_found = False
+                print("  [ ] steghide not installed (sudo apt install steghide)")
+                break
+            except subprocess.TimeoutExpired:
+                print("  [!] steghide timeout")
+                break
+            except Exception as e:
+                print(f"  [ ] steghide error: {e}")
+                break
+
+            if res.returncode == 0 and os.path.exists(out_path):
+                data = open(out_path, 'rb').read()
+                pw_label = "<empty>" if pw == "" else pw
+                _inspect_extracted_payload(data, regex, f"steghide(pw={pw_label})")
+                extracted_hit = True
+                break
+
+        if steghide_found and not extracted_hit:
+            print("  [ ] steghide: no payload with empty passphrase or filename stem")
+
+        # Run stegseek if a wordlist was provided or default Kali rockyou.txt is requested
+        wl = wordlist
+        if wl and not os.path.exists(wl):
+            print(f"  [!] Wordlist not found: {wl}")
+            wl = None
+
+        if wl and not extracted_hit:
+            seek_out = os.path.join(td, "stegseek_out.bin")
+            try:
+                res = subprocess.run(
+                    ['stegseek', '--crack', path, wl, seek_out],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                combined = (res.stdout or "") + "\n" + (res.stderr or "")
+                if res.returncode == 0 and os.path.exists(seek_out):
+                    data = open(seek_out, 'rb').read()
+                    for line in combined.splitlines():
+                        if 'passphrase' in line.lower() or 'found' in line.lower():
+                            print(f"  [+] stegseek: {line.strip()}")
+                    _inspect_extracted_payload(data, regex, "stegseek")
+                else:
+                    print("  [ ] stegseek: passphrase not found in wordlist")
+            except FileNotFoundError:
+                print("  [ ] stegseek not installed (https://github.com/RickdeJager/stegseek)")
+            except subprocess.TimeoutExpired:
+                print("  [!] stegseek timeout (120s)")
+            except Exception as e:
+                print(f"  [ ] stegseek error: {e}")
+
+
+# ============================================================
 # 7. BIT PLANE ANALYSIS
 # ============================================================
 def bit_plane_check(img: Image.Image, regex: re.Pattern[str]) -> None:
@@ -597,15 +828,21 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="CTF Image Steganography Solver")
     parser.add_argument("image", help="Path to image file")
     parser.add_argument(
+        "--prefix",
+        help="Flag prefix shortcut (e.g. --prefix HTB matches HTB{...})",
+    )
+    parser.add_argument(
         "--regex", "--flag-regex", dest="regex",
         default=DEFAULT_FLAG_REGEX,
-        help="Flag regex pattern",
+        help="Flag regex pattern (shorthand like HTB{} auto-expands to HTB{...})",
     )
     parser.add_argument(
         "--all", action="store_true",
-        help="Run deep checks (1-3 bit LSB, BGR/BGRA, col-major, all bit planes, XOR brute-force)",
+        help="Run deep checks (1-3 bit LSB, BGR/BGRA, col-major, all bit planes, XOR brute-force, steghide)",
     )
-    parser.add_argument("--zsteg", action="store_true", help="Run zsteg if installed")
+    parser.add_argument("--steghide", action="store_true", help="Try steghide (JPEG/BMP)")
+    parser.add_argument("--wordlist", help="Wordlist path for stegseek JPEG/BMP cracking (e.g. /usr/share/wordlists/rockyou.txt)")
+    parser.add_argument("--zsteg", action="store_true", help="Run zsteg if installed (PNG/BMP)")
     color_group = parser.add_mutually_exclusive_group()
     color_group.add_argument("--color", action="store_true", help="Force ANSI color highlighting")
     color_group.add_argument("--no-color", action="store_true", help="Disable ANSI color highlighting")
@@ -617,8 +854,12 @@ def main() -> None:
         print(f"[!] File not found: {args.image}")
         sys.exit(1)
 
+    final_pattern, regex_note = expand_flag_regex(args.regex, prefix=args.prefix)
+    if regex_note:
+        print(f"[*] {regex_note}")
+
     try:
-        regex = re.compile(args.regex)
+        regex = re.compile(final_pattern)
     except re.error as e:
         print(f"[!] Invalid regex: {e}")
         sys.exit(1)
@@ -638,6 +879,7 @@ def main() -> None:
     check_strings(args.image, regex)
     check_appended_data(img, args.image, regex, deep=args.all)
     parse_png_chunks(args.image, regex)
+    parse_jpeg_markers(args.image, regex)
     find_embedded_files(args.image, regex)
     check_alpha_anomalies(img, regex)
     lsb_extract(img, regex, deep=args.all)
@@ -645,6 +887,9 @@ def main() -> None:
     if args.all:
         bit_plane_check(img, regex)
         lsb_xor_check(img, regex)
+
+    if args.all or args.steghide or args.wordlist:
+        run_steghide(img, args.image, regex, wordlist=args.wordlist)
 
     if args.zsteg:
         run_zsteg(args.image, regex)
