@@ -7,6 +7,8 @@
 
 A fast, standalone Python image steganography solver for Capture The Flag (CTF) competitions. Designed to run natively on both **Windows** and **Linux** with minimal dependencies and vectorized NumPy LSB extraction.
 
+![stegpwn CLI banner](assets/banner.png)
+
 ---
 
 ## Features
