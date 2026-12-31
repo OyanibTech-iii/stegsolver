@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-CTF Image Steganography Solver
+CTF Image Steganography Solver (stegpwn)
 Usage: python stegtool.py <image_file> [--all] [--carve] [--prefix PREFIX] [--regex REGEX] [--steghide] [--outguess] [--wordlist FILE] [--zsteg] [--color | --no-color] [--no-anim]
+       python stegtool.py [--help | -h | --man | man | --version | -V | --examples | --check-tools]
 """
 
-import argparse
 import base64
 import ctypes
 import os
@@ -18,7 +18,17 @@ import zlib
 from animations import typewriter
 from banner import show_banner
 from carver import carve_and_scan
+from cli_help import (
+    APP_VERSION,
+    build_parser,
+    format_version,
+    show_examples,
+    show_manual,
+    show_tool_check,
+)
 from png_recovery import recover_png_dimensions
+
+__version__ = APP_VERSION
 
 try:
     from PIL import ExifTags, Image
@@ -928,34 +938,51 @@ def analyze(img: Image.Image, path: str, regex: re.Pattern[str]) -> None:
 # MAIN
 # ============================================================
 def main() -> None:
-    parser = argparse.ArgumentParser(description="CTF Image Steganography Solver")
-    parser.add_argument("image", help="Path to image file")
-    parser.add_argument(
-        "--prefix",
-        help="Flag prefix shortcut (e.g. --prefix HTB matches HTB{...})",
-    )
-    parser.add_argument(
-        "--regex", "--flag-regex", dest="regex",
-        default=DEFAULT_FLAG_REGEX,
-        help="Flag regex pattern (shorthand like HTB{} auto-expands to HTB{...})",
-    )
-    parser.add_argument(
-        "--all", action="store_true",
-        help="Run deep checks (1-3 bit LSB, BGR/BGRA, col-major, all bit planes, XOR, steghide/stegseek, outguess)",
-    )
-    parser.add_argument("--steghide", action="store_true", help="Try steghide/stegseek (JPEG/BMP)")
-    parser.add_argument("--outguess", action="store_true", help="Try outguess DCT extraction (JPEG)")
-    parser.add_argument("--wordlist", help="Wordlist path for stegseek cracking (auto-detects rockyou.txt under --all)")
-    parser.add_argument("--zsteg", action="store_true", help="Run zsteg if installed (PNG/BMP)")
-    parser.add_argument(
-        "--carve", action="store_true",
-        help="Auto-carve embedded/appended ZIP/GZIP/PNG/PDF/JPEG into temp dir and recursively scan for flags",
-    )
-    color_group = parser.add_mutually_exclusive_group()
-    color_group.add_argument("--color", action="store_true", help="Force ANSI color highlighting")
-    color_group.add_argument("--no-color", action="store_true", help="Disable ANSI color highlighting")
-    parser.add_argument("--no-anim", action="store_true", help="Disable startup banner and text animations")
+    parser = build_parser()
     args = parser.parse_args()
+
+    if args.show_version:
+        print(format_version())
+        sys.exit(0)
+
+    if args.show_man:
+        show_manual(use_pager=not args.no_pager)
+        sys.exit(0)
+
+    if args.show_examples:
+        show_examples()
+        sys.exit(0)
+
+    if args.check_tools:
+        show_tool_check()
+        sys.exit(0)
+
+    # Support friendly positional shortcuts (man / help / version / examples)
+    # when no regular file with that name exists in the current directory.
+    if args.image and not os.path.isfile(args.image):
+        shortcut = args.image.lower()
+        if shortcut == "man":
+            show_manual(use_pager=not args.no_pager)
+            sys.exit(0)
+        if shortcut == "help":
+            parser.print_help()
+            sys.exit(0)
+        if shortcut == "version":
+            print(format_version())
+            sys.exit(0)
+        if shortcut == "examples":
+            show_examples()
+            sys.exit(0)
+
+    if not args.image:
+        parser.print_usage(sys.stderr)
+        print(
+            "stegtool.py: error: missing target image.\n"
+            "Try 'python stegtool.py -h' for options, '--man' for the full manual, "
+            "'--examples' for common commands, or '--version' for version info.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
 
     configure_color(force_color=args.color, no_color=args.no_color)
     show_banner(use_color=USE_COLOR, animate=not args.no_anim)
@@ -963,8 +990,12 @@ def main() -> None:
     if not os.path.exists(args.image):
         print(f"[!] File not found: {args.image}")
         sys.exit(1)
+    if not os.path.isfile(args.image):
+        print(f"[!] Not a file: {args.image}")
+        sys.exit(1)
 
-    final_pattern, regex_note = expand_flag_regex(args.regex, prefix=args.prefix)
+    regex_pattern = args.regex if args.regex is not None else DEFAULT_FLAG_REGEX
+    final_pattern, regex_note = expand_flag_regex(regex_pattern, prefix=args.prefix)
     if regex_note:
         print(f"[*] {regex_note}")
 

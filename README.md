@@ -41,10 +41,12 @@ A fast, standalone Python image steganography solver for Capture The Flag (CTF) 
 | File | Purpose |
 | :--- | :--- |
 | `stegtool.py` | Main CLI entry point and core steganography analysis pipeline. |
+| `cli_help.py` | Grouped CLI parser, help text, built-in `STEGPWN(1)` manual page, examples, version info, and tool diagnostics. |
 | `animations.py` | Modular terminal sleep / appearing-text (`typewriter`, `reveal_lines`) animations. |
 | `banner.py` | Modular `STEGPWN` ASCII art banner renderer. |
 | `png_recovery.py` | Automatic PNG `IHDR` CRC32 `(width, height)` recovery (`fixed.png` writer). |
 | `carver.py` | Auto-carving & recursive scanner (`--carve`) for ZIP, GZIP/TAR.GZ, PNG, PDF, and JPEG payloads. |
+| `man/stegpwn.1` | Installable UNIX roff manual page (`man ./man/stegpwn.1`). |
 
 ---
 
@@ -183,6 +185,7 @@ sudo apt install -y libimage-exiftool-perl binwalk foremost pngcheck
 
 ```text
 python stegtool.py <image_file> [--all] [--carve] [--prefix PREFIX] [--regex REGEX] [--steghide] [--outguess] [--wordlist FILE] [--zsteg] [--color | --no-color] [--no-anim]
+python stegtool.py [-h | --help | -help | --man | man | -V | -v | --version | -version | --examples | --check-tools]
 ```
 
 ### CLI Options
@@ -201,6 +204,12 @@ python stegtool.py <image_file> [--all] [--carve] [--prefix PREFIX] [--regex REG
 | `--color` | Force ANSI color highlighting even when stdout is redirected. |
 | `--no-color` | Disable ANSI color highlighting (also respected when `NO_COLOR` env var is set). |
 | `--no-anim` | Disable startup ASCII banner and appearing-text sleep animations. |
+| `--no-pager` | Print `--man` output directly to stdout instead of opening a terminal pager. |
+| `-h`, `--help`, `-help` | Show grouped usage help and quick examples, then exit (also `python stegtool.py help`). |
+| `-V`, `-v`, `--version`, `-version` | Show `stegpwn`, Python, Pillow, NumPy, and OS version info, then exit (also `python stegtool.py version`). |
+| `--man`, `-man` | Display the full built-in `STEGPWN(1)` manual page (also `python stegtool.py man`, or on Linux/WSL: `man ./man/stegpwn.1`). |
+| `--examples` | Print a categorized cheat sheet of common CTF commands and exit (also `python stegtool.py examples`). |
+| `--check-tools` | Check Python dependencies, `rockyou.txt`, and optional external stego tools on `PATH`, then exit. |
 
 ---
 
@@ -507,4 +516,9 @@ python -c "import base64; print(base64.b64decode('ZmxhZ3tleGFtcGxlfQ=='))"
 # Hex decode
 python -c "print(bytes.fromhex('666c61677b6578616d706c657d'))"
 ```
-# stegsolver
+
+---
+
+## Copyright
+
+Copyright (c) 2026 OyanibTech-iii. All rights reserved.

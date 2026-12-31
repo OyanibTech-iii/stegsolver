@@ -1,0 +1,169 @@
+.TH STEGPWN 1 "2026" "stegpwn 1.2.0" "User Commands"
+.SH NAME
+stegpwn \- CTF image steganography solver and forensics tool (\fBstegtool.py\fR)
+.SH SYNOPSIS
+.B python stegtool.py
+.I image
+.RI [ OPTIONS ]
+.br
+.B python stegtool.py
+.RB [ \-h " | " \-\-help " | " \-help ]
+.br
+.B python stegtool.py
+.RB [ \-V " | " \-v " | " \-\-version " | " \-version ]
+.br
+.B python stegtool.py
+.RB [ \-\-man " | " \-man " | " man ]
+.RB [ \-\-no\-pager ]
+.br
+.B python stegtool.py
+.B \-\-examples
+.br
+.B python stegtool.py
+.B \-\-check\-tools
+.SH DESCRIPTION
+.B stegpwn
+is a fast, standalone Python image steganography solver designed for Capture
+The Flag (CTF) competitions on Windows and Linux.
+.PP
+By default it runs metadata/EXIF inspection, printable string extraction,
+format-aware trailing EOF payload detection, PNG chunk/CRC32 forensics with
+automatic IHDR dimension recovery (\fBfixed.png\fR), JPEG marker forensics,
+embedded file signature detection, alpha/palette anomaly checks, vectorized
+1-bit NumPy LSB extraction, and automatic Base64/Hex decoding.
+.PP
+With \fB\-\-all\fR, it performs deep analysis including 1\-3 bit LSB, BGR/BGRA,
+column-major scans, all 8 bit planes, single-byte XOR brute-force,
+\fBsteghide\fR/\fBstegseek\fR (auto-detecting \fIrockyou.txt\fR), and
+\fBoutguess\fR on JPEG files.
+.SH OPTIONS
+.SS Target
+.TP
+.I image
+Path to the target image file (PNG, JPEG, BMP, GIF, WebP, etc.).
+.SS Analysis Modes
+.TP
+.B \-\-all
+Run deep checks: 1\-3 bit LSB, BGR/BGRA, column-major scans, all 8 bit planes,
+single-byte XOR brute-force, \fBsteghide\fR/\fBstegseek\fR, and \fBoutguess\fR.
+.TP
+.B \-\-carve
+Auto-carve embedded or appended ZIP, GZIP (including \fB.tar.gz\fR), PNG, PDF
+(with FlateDecode stream decompression), and JPEG payloads into a temporary
+directory, unlock encrypted ZIPs with empty and harvested hints, and
+recursively scan extracted files for flags.
+.SS Flag Matching
+.TP
+.BI \-\-prefix " PREFIX"
+Shortcut for competition flag prefixes (e.g., \fB\-\-prefix HTB\fR matches
+\fBHTB{...}\fR).
+.TP
+.BI \-\-regex " REGEX" ", " \-\-flag\-regex " REGEX"
+Custom regular expression for matching flags. Shorthand forms such as
+\fBHTB{}\fR automatically expand to match \fBHTB{...}\fR.
+.SS External Tools
+.TP
+.B \-\-steghide
+Run \fBsteghide\fR extraction checks on JPEG/BMP files.
+.TP
+.B \-\-outguess
+Run \fBoutguess\fR DCT extraction on JPEG files.
+.TP
+.BI \-\-wordlist " FILE"
+Crack JPEG/BMP \fBsteghide\fR passphrases using \fBstegseek\fR and \fIFILE\fR.
+.TP
+.B \-\-zsteg
+Run \fBzsteg \-a\fR if installed on \fBPATH\fR (PNG/BMP).
+.SS Display & Output
+.TP
+.B \-\-color
+Force ANSI color highlighting even when stdout is redirected.
+.TP
+.B \-\-no\-color
+Disable ANSI color highlighting.
+.TP
+.B \-\-no\-anim
+Disable startup ASCII banner and appearing-text animations.
+.TP
+.B \-\-no\-pager
+Print \fB\-\-man\fR output directly to stdout without a pager.
+.SS Information & Help
+.TP
+.BR \-h ", " \-\-help ", " \-help
+Display grouped usage help and exit.
+.TP
+.BR \-V ", " \-v ", " \-\-version ", " \-version
+Show version, Python/Pillow/NumPy versions, and OS details, then exit.
+.TP
+.BR \-\-man ", " \-man
+Display the built-in manual page (also available as \fBpython stegtool.py man\fR).
+.TP
+.B \-\-examples
+Print a categorized cheat sheet of common CTF commands and exit.
+.TP
+.B \-\-check\-tools
+Check Python dependencies and optional external tools on \fBPATH\fR, then exit.
+.SH OUTPUT MARKERS
+.TP
+.B [+++]
+Possible flag or flag fragment captured (highlighted in red).
+.TP
+.B [+]
+Notable finding (appended EOF data, embedded header, XOR candidate).
+.TP
+.B [!]
+Anomaly detected (bad PNG CRC32, custom chunk, alpha/palette anomaly).
+.TP
+.B [~]
+Printable string containing a keyword of interest.
+.TP
+.B [ ]
+Check completed with no findings.
+.SH EXAMPLES
+.TP
+Fast default scan:
+.B python stegtool.py challenge.png
+.TP
+Deep scan with auto-carving:
+.B python stegtool.py challenge.png \-\-all \-\-carve
+.TP
+Custom flag prefix with rockyou wordlist:
+.B python stegtool.py challenge.jpeg \-\-all \-\-prefix HTB \-\-wordlist /usr/share/wordlists/rockyou.txt
+.TP
+Clean output without ANSI codes or animations:
+.B python stegtool.py challenge.png \-\-all \-\-no\-color \-\-no\-anim > report.txt
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+When set, disables ANSI color output unless \fB\-\-color\fR is specified.
+.SH FILES
+.TP
+.I fixed.png
+Generated next to the input PNG when tampered IHDR dimensions are recovered.
+.TP
+.I /usr/share/wordlists/rockyou.txt
+Auto-detected under \fB\-\-all\fR when \fBstegseek\fR is installed.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+Runtime error (missing dependency, file not found, invalid regex, or unreadable image).
+.TP
+.B 2
+Invalid CLI arguments or missing target image.
+.SH SEE ALSO
+.BR exiftool (1),
+.BR strings (1),
+.BR pngcheck (1),
+.BR zsteg (1),
+.BR steghide (1),
+.BR stegseek (1),
+.BR outguess (1),
+.BR binwalk (1),
+.BR foremost (1)
+.SH AUTHOR
+OyanibTech\-iii
+.SH COPYRIGHT
+Copyright (c) 2026 OyanibTech\-iii. All rights reserved.
